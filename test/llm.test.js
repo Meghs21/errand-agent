@@ -68,6 +68,32 @@ test("structured output uses strict json_schema and retries a failed generation 
   assert.equal(r.content[0].text, '{"decision":"approve"}');
 });
 
+test("after 3 failed generations the error carries the last one", async () => {
+  const { server, seen, url } = await stub((_, n) => [400, { error: { code: "json_validate_failed", message: "bad", failed_generation: `{"try":${n}}` } }]);
+  const err = await groqClient({ apiKey: "k", baseUrl: url })
+    .messages.create({ model: "x", messages: [{ role: "user", content: "c" }] })
+    .catch((e) => e);
+  server.close();
+  assert.equal(seen.length, 3);
+  assert.equal(err.status, 400);
+  assert.equal(err.failedGeneration, '{"try":3}');
+});
+
+test("a network error is retried", async () => {
+  const { server, url } = await stub(() => [200, { choices: [{ finish_reason: "stop", message: { content: "ok" } }] }]);
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (...a) => (++calls === 1 ? Promise.reject(new TypeError("fetch failed")) : realFetch(...a));
+  try {
+    const r = await groqClient({ apiKey: "k", baseUrl: url }).messages.create({ model: "x", messages: [{ role: "user", content: "c" }] });
+    assert.equal(r.content[0].text, "ok");
+    assert.equal(calls, 2);
+  } finally {
+    globalThis.fetch = realFetch;
+    server.close();
+  }
+});
+
 test("other errors surface", async () => {
   const { server, url } = await stub(() => [401, { error: { message: "Invalid API Key" } }]);
   await assert.rejects(groqClient({ apiKey: "bad", baseUrl: url }).messages.create({ model: "x", messages: [] }), /Invalid API Key/);

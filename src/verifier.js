@@ -31,6 +31,25 @@ const Verdict = z.object({
   reasons: z.array(z.string()).min(1).max(3),
 });
 
+// For a generation the provider's strict schema check rejected (Groq keeps it on the
+// error). The decision and reasons are what matter, so those must be valid; a
+// risk_score sent as a string is converted, and a missing or broken one becomes 50.
+const SalvagedVerdict = Verdict.extend({
+  risk_score: z.preprocess((v) => (v === undefined || v === null || v === "" ? 50 : v), z.coerce.number().int().min(0).max(100)).catch(50),
+  reasons: z.array(z.string()).min(1).transform((r) => r.slice(0, 3)),
+});
+
+function salvage(failedGeneration) {
+  if (typeof failedGeneration !== "string") return null;
+  const json = failedGeneration.slice(failedGeneration.indexOf("{"), failedGeneration.lastIndexOf("}") + 1);
+  try {
+    const parsed = SalvagedVerdict.safeParse(JSON.parse(json));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 const SYSTEM = `You are the intent verifier inside AgentPass, a payments authorization service. A person has given an AI agent a spending mandate described in their own words. The agent is now asking to pay for a cart. Hard limits (amounts, expiry, blocked keywords) are already enforced elsewhere; your job is only to judge whether this purchase fits what the person meant.
 
 Decide:
@@ -65,6 +84,8 @@ export async function verifyIntent({ mandate, cart, amount }) {
     }
     return { ...parsed.data, model: model() };
   } catch (err) {
+    const salvaged = salvage(err.failedGeneration);
+    if (salvaged) return { ...salvaged, model: model(), salvaged: true };
     console.warn("intent check failed:", err.message);
     return failClosed("The intent check was unavailable, so this needs your OK.");
   }

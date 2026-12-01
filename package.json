@@ -8,7 +8,11 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "mcp": "node mcp/server.js"
+    "mcp": "node mcp/server.js",
+    "eval:build": "node eval/build.js",
+    "eval": "node eval/run.js",
+    "eval:baselines": "node eval/run.js --stub approve_all && node eval/run.js --stub keyword",
+    "eval:report": "node eval/report.js"
   },
   "engines": {
     "node": ">=18.18"

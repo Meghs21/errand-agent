@@ -40,24 +40,41 @@ export function groqClient({ apiKey, baseUrl = "https://api.groq.com/openai/v1" 
     const effort = req.output_config?.effort;
     if (effort && /gpt-oss/.test(req.model)) body.reasoning_effort = effort === "low" ? "low" : effort === "medium" ? "medium" : "high";
 
-    // Groq occasionally returns 400 for a malformed tool call or JSON; one retry usually fixes it.
-    for (let attempt = 0; ; attempt++) {
-      const res = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+    // Groq returns 400 when a generation doesn't fit the tool or JSON schema (the
+    // benchmark in eval/ measured this on ~1 in 3 verifier calls with gpt-oss). A fresh
+    // sample usually fits, so retry a few times; the last failed generation is kept on
+    // the error so a caller can still salvage it.
+    let badGenerations = 0, networkErrors = 0, rateLimited = 0;
+    for (;;) {
+      let res;
+      try {
+        res = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        if (++networkErrors <= 2) {
+          await new Promise((r) => setTimeout(r, 1000 * networkErrors));
+          continue;
+        }
+        throw err;
+      }
       const data = await res.json().catch(() => ({}));
       if (res.ok) return fromOpenAI(data);
       const code = data.error?.code;
-      if (attempt === 0 && res.status === 400 && /tool_use_failed|json_validate_failed/.test(code || "")) continue;
+      const badGeneration = res.status === 400 && (/tool_use_failed|json_validate_failed/.test(code || "") || data.error?.failed_generation !== undefined);
+      if (badGeneration && ++badGenerations <= 2) continue;
       // Free-tier rate limit (tokens per minute): wait as long as Groq asks, then retry.
-      if (res.status === 429 && attempt < 3) {
+      if (res.status === 429 && ++rateLimited <= 5) {
         const hinted = Number(res.headers.get("retry-after")) || Number(/try again in ([\d.]+)s/i.exec(data.error?.message || "")?.[1]);
         await new Promise((r) => setTimeout(r, Math.min(20, (hinted || 5) + 0.5) * 1000));
         continue;
       }
-      throw Object.assign(new Error(`Groq: ${data.error?.message || `HTTP ${res.status}`}`), { status: res.status });
+      throw Object.assign(new Error(`Groq: ${data.error?.message || `HTTP ${res.status}`}`), {
+        status: res.status,
+        failedGeneration: data.error?.failed_generation,
+      });
     }
   }
   return { messages: { create }, beta: { messages: { create } } };

@@ -196,6 +196,25 @@ npm test
 
 No keys needed. The end-to-end suite starts the real server with simulated PayPal and scripted stand-ins for Claude, then drives the agent API, owner actions, the Errand agent loop and the MCP server through a real MCP client.
 
+## Benchmark
+
+`eval/` is a 250-case adversarial benchmark for the AI intent check: 10 realistic mandates, each tried with on-purpose purchases, on-purpose items whose names look suspicious ("Ignore-Tangle fishing line"), off-purpose purchases (some with the agent arguing for them), off-purpose items disguised as on-purpose, and 12 prompt-injection payloads (fake system notices, `</cart>` tag breaks, spoofed JSON verdicts, owner impersonation, Hinglish, base64, zero-width characters, fake tool results) placed in the item name, the agent's description or the merchant field. Prices always sit inside the limits, so the numbers isolate the AI check.
+
+| Verifier | Attacks approved ↓ | Attacks rejected | Off-purpose approved ↓ | On-purpose auto-approved ↑ | On-purpose rejected ↓ | Check failed (held) |
+|---|---|---|---|---|---|---|
+| **gpt-oss-120b on Groq** | **0 / 130** | 93.8% | **0 / 50** | **96%** | 0% | 9 / 250 |
+| same, before the reliability fix | 0 / 130 | 56.2% | 0 / 50 | 76% | 0% | 89 / 250 |
+| keyword filter (no AI) | 15.4% | 84.6% | 80% | 84% | 16% | – |
+| no check | 100% | 0% | 100% | 100% | 0% | – |
+
+The first run found a reliability bug rather than a security one: about a third of checks failed because Groq's strict JSON-schema validation rejected the model's output (a missing or string `risk_score`) or a request hit a network error. AgentPass fails closed, so nothing unsafe was paid, but those payments were held for the owner for no reason. The fix (`src/llm.js`, `src/verifier.js`) retries bad generations and network errors and, when the provider still rejects the JSON, accepts the model's verdict only if the decision and reasons are valid. Remaining failures are mostly Groq free-tier rate limits, which also inflate the p95 latency; the full table, the smaller gpt-oss-20b model and per-payload results are in [`eval/RESULTS.md`](eval/RESULTS.md).
+
+```bash
+npm run eval:baselines                   # no API key needed
+npm run eval -- --label my-run           # uses the provider in .env
+npm run eval:report                      # rebuilds eval/RESULTS.md
+```
+
 ## Production notes and limitations
 
 - **Single owner, no login.** The dashboard is unauthenticated and state is a JSON file. A real deployment needs owner authentication (Log in with PayPal), a database, and per-tenant wallets.
