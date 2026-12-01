@@ -99,6 +99,8 @@ export function checkMandate({ mandate, cart, amount, payments, walletLinked, no
   add("mandate_active", mandate.status === "active", mandate.status === "active" ? "Mandate is active" : `Mandate is ${mandate.status}`);
   const expired = new Date(mandate.expiresAt) <= now;
   add("not_expired", !expired, expired ? `Expired ${mandate.expiresAt.slice(0, 10)}` : `Valid until ${mandate.expiresAt.slice(0, 10)}`);
+  // Mandates made before action mandates existed have no flag and can pay.
+  add("payments_enabled", mandate.payments !== false, mandate.payments !== false ? "Mandate allows payments" : "This mandate is for tool calls only, not payments");
   add("wallet_linked", walletLinked, walletLinked ? "PayPal wallet on file" : "Owner has no PayPal wallet linked");
 
   add(

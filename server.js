@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import * as paypal from "./src/paypal.js";
 import { createMandate, revokeMandate, listMandates, mandateForToken, publicMandate } from "./src/mandates.js";
 import { requestPayment, approvePayment, declinePayment, refundPayment, releaseHolds, agentView } from "./src/payments.js";
+import { requestAction, approveAction, declineAction, recordResult, releaseActionHolds, agentActionView } from "./src/actions.js";
 import { chat, resetConversation } from "./src/agent.js";
 import { draftMandate } from "./src/drafter.js";
 import { usingChannel3 } from "./src/catalog.js";
@@ -76,8 +77,38 @@ app.get(
       max_payments_per_day: m.maxPaymentsPerDay,
       allowed_merchants: m.allowedMerchants,
       expires_at: m.expiresAt,
+      payments_enabled: m.payments !== false,
+      actions: m.actions
+        ? { allow_tools: m.actions.allowTools, deny_tools: m.actions.denyTools, arg_rules: m.actions.argRules, max_actions_per_day: m.actions.maxActionsPerDay }
+        : null,
     };
   }),
+);
+
+// Action gateway: one call per tool call an agent wants to make.
+app.post(
+  "/v1/actions",
+  limit("act", 300),
+  route(async (req, res) => {
+    const mandate = requireMandate(req);
+    const action = await requestAction({ mandate, input: req.body });
+    res.status(201).json(agentActionView(action));
+  }),
+);
+
+app.get(
+  "/v1/actions/:id",
+  route((req) => {
+    const mandate = requireMandate(req);
+    const a = getState().actions.find((x) => x.id === req.params.id && x.mandateId === mandate.id);
+    if (!a) throw Object.assign(new Error("No such action for this mandate."), { status: 404 });
+    return agentActionView(a);
+  }),
+);
+
+app.post(
+  "/v1/actions/:id/result",
+  route((req) => agentActionView(recordResult(requireMandate(req), req.params.id, { ok: req.body?.ok === true, summary: req.body?.summary }))),
 );
 
 app.post(
@@ -106,11 +137,12 @@ app.get(
 // ---------------------------------------------------------------------------
 
 function overview() {
-  const { wallet, payments } = getState();
+  const { wallet, payments, actions } = getState();
   return {
     wallet: wallet ? { email: wallet.email, linkedAt: wallet.linkedAt } : null,
     mandates: listMandates(),
     payments: payments.slice(0, 100),
+    actions: actions.slice(0, 100),
   };
 }
 
@@ -170,19 +202,18 @@ app.post(
   "/api/mandates",
   route((req) => {
     const { mandate, token } = createMandate(req.body);
-    return {
-      mandate,
-      token,
-      mcpConfig: {
-        mcpServers: {
-          agentpass: {
-            command: "node",
-            args: [process.env.RENDER ? "/path/to/agentpass/mcp/server.js" : path.join(here, "mcp", "server.js")],
-            env: { AGENTPASS_URL: baseUrl(req), AGENTPASS_TOKEN: token },
-          },
-        },
-      },
-    };
+    const local = (...p) => (process.env.RENDER ? `/path/to/agentpass/${p.join("/")}` : path.join(here, ...p));
+    const env = { AGENTPASS_URL: baseUrl(req), AGENTPASS_TOKEN: token };
+    const servers = {};
+    if (mandate.payments) servers.agentpass = { command: "node", args: [local("mcp", "server.js")], env };
+    // The gateway proxies the owner's real MCP servers, listed in gateway/gateway.config.json.
+    if (mandate.actions)
+      servers["agentpass-gateway"] = {
+        command: "node",
+        args: [local("gateway", "gateway.js")],
+        env: { ...env, GATEWAY_CONFIG: local("gateway", "gateway.config.json") },
+      };
+    return { mandate, token, mcpConfig: { mcpServers: servers } };
   }),
 );
 
@@ -201,9 +232,13 @@ app.post(
   route(async (req) => {
     revokeMandate(req.params.id);
     await releaseHolds(req.params.id);
+    releaseActionHolds(req.params.id);
     return overview();
   }),
 );
+
+app.post("/api/actions/:id/approve", route((req) => ({ action: approveAction(req.params.id), ...overview() })));
+app.post("/api/actions/:id/decline", route((req) => ({ action: declineAction(req.params.id), ...overview() })));
 
 app.post("/api/payments/:id/approve", route(async (req) => ({ payment: await approvePayment(req.params.id), ...overview() })));
 app.post("/api/payments/:id/decline", route(async (req) => ({ payment: await declinePayment(req.params.id), ...overview() })));

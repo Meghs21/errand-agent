@@ -127,15 +127,17 @@ function renderOnboarding() {
 function renderStats() {
   const sum = (status) => data.payments.filter((p) => p.status === status).reduce((s, p) => s + p.amount, 0);
   const count = (pred) => data.payments.filter(pred).length;
-  const held = count((p) => p.status === "held");
+  const heldActions = (data.actions || []).filter((a) => a.status === "held").length;
+  const held = count((p) => p.status === "held") + heldActions;
+  const blocked = count((p) => p.status === "rejected") + (data.actions || []).filter((a) => a.status === "rejected").length;
   const stat = (label, value, sub, cls = "") => el("div", { class: `stat ${cls}` }, el("div", { class: "label" }, label), el("div", { class: "value" }, value), el("div", { class: "hint" }, sub));
   $("stats").replaceChildren(
     stat("Spent by agents", money(sum("captured")), `${count((p) => p.status === "captured")} paid`),
-    stat("Waiting for you", money(sum("held")), held ? `${held} on hold` : "Nothing on hold", held ? "warn" : ""),
-    stat("Blocked", String(count((p) => p.status === "rejected")), "requests stopped", count((p) => p.status === "rejected") ? "bad" : ""),
+    stat("Waiting for you", money(sum("held")), held ? `${held} on hold${heldActions ? ` (${heldActions} tool call${heldActions === 1 ? "" : "s"})` : ""}` : "Nothing on hold", held ? "warn" : ""),
+    stat("Blocked", String(blocked), "requests stopped", blocked ? "bad" : ""),
     stat("Active agents", String(data.mandates.filter((m) => m.status === "active").length), `${data.mandates.length} mandate${data.mandates.length === 1 ? "" : "s"} in total`),
   );
-  $("stats").hidden = data.payments.length === 0; // nothing to total up on a first visit
+  $("stats").hidden = data.payments.length === 0 && !(data.actions || []).length; // nothing to total up on a first visit
   const badge = $("nav-held");
   badge.hidden = !held;
   badge.textContent = held;
@@ -155,18 +157,25 @@ function renderMandates() {
     ...data.mandates.map((m) => {
       const pct = Math.min(100, (m.used / m.totalLimit) * 100);
       const active = m.status === "active";
+      const pays = m.payments !== false;
+      const list = (v) => [].concat(v).join(", ");
+      const rule = (r) =>
+        r.rule === "prefix" ? `only inside ${r.value}/` : r.rule === "domain" ? `only to ${list(r.value)}` : r.rule === "one_of" ? `one of ${list(r.value)}` : `up to ${r.value} characters`;
       return el(
         "article",
         { class: `panel mandate ${m.status}` },
         el("div", { class: "row" }, el("b", { class: "agent-name" }, m.agentName), el("span", { class: `badge ${active ? "captured" : "rejected"}` }, m.status)),
         el("p", { class: "purpose" }, `“${m.purpose}”`),
-        el("div", { class: "meter-bar" }, el("span", { style: `width:${pct}%`, class: pct >= 85 ? "hot" : "" })),
-        el("div", { class: "row hint" }, el("span", {}, `${money(m.used)} spent`), el("span", {}, `${money(m.remaining)} left of ${money(m.totalLimit)}`)),
+        pays ? el("div", { class: "meter-bar" }, el("span", { style: `width:${pct}%`, class: pct >= 85 ? "hot" : "" })) : null,
+        pays ? el("div", { class: "row hint" }, el("span", {}, `${money(m.used)} spent`), el("span", {}, `${money(m.remaining)} left of ${money(m.totalLimit)}`)) : null,
         el(
           "ul",
           { class: "facts" },
-          el("li", {}, "Pays on its own up to ", el("b", {}, money(m.autoApproveLimit))),
-          el("li", {}, "Never more than ", el("b", {}, money(m.perPurchaseLimit)), " at once"),
+          pays ? el("li", {}, "Pays on its own up to ", el("b", {}, money(m.autoApproveLimit))) : el("li", {}, "Can't spend money"),
+          pays ? el("li", {}, "Never more than ", el("b", {}, money(m.perPurchaseLimit)), " at once") : null,
+          m.actions ? el("li", {}, "Tools: ", el("b", {}, m.actions.allowTools.join(", ")), m.actions.denyTools.length ? `, never ${m.actions.denyTools.join(", ")}` : "") : null,
+          ...(m.actions ? m.actions.argRules.map((r) => el("li", {}, `${r.args.join("/")}: ${rule(r)}`)) : []),
+          m.actions ? el("li", {}, "Deletes and other irreversible calls always ask you") : null,
           el("li", {}, active ? `Ends ${new Date(m.expiresAt).toLocaleDateString()}` : "No longer works"),
         ),
         active ? el("div", { class: "btns" }, el("button", { class: "kill", onclick: () => revoke(m) }, "⏻ Revoke now")) : null,
@@ -176,10 +185,10 @@ function renderMandates() {
 }
 
 async function revoke(m) {
-  if (!confirm(`Revoke ${m.agentName}'s mandate? It stops working immediately and any held payments are released.`)) return;
+  if (!confirm(`Revoke ${m.agentName}'s mandate? It stops working immediately, held payments are released and waiting tool calls are declined.`)) return;
   data = await api(`/api/mandates/${m.id}/revoke`, { method: "POST" });
   render();
-  toast(`${m.agentName} can no longer pay.`);
+  toast(`${m.agentName}'s mandate no longer works.`);
 }
 
 // --- New mandate dialog ----------------------------------------------------------------
@@ -236,9 +245,36 @@ $("preset").addEventListener("click", () => {
   f.expiresInDays.value = 14;
   f.maxPaymentsPerDay.value = 5;
   f.allowedMerchants.value = "";
+  for (const k of ["allowTools", "denyTools", "folder", "emailDomains"]) f[k].value = "";
+  f.alsoPayments.checked = false;
   f.classList.add("flash");
   setTimeout(() => f.classList.remove("flash"), 1200);
 });
+
+$("preset-actions").addEventListener("click", () => {
+  const f = $("mandate-form");
+  f.agentName.value = "FileTidy";
+  f.purpose.value = "Tidy up my Downloads folder: sort the files into subfolders by type. Don't touch anything else.";
+  f.expiresInDays.value = 7;
+  f.allowTools.value = "files.*";
+  f.denyTools.value = "";
+  f.folder.value = "Downloads";
+  f.emailDomains.value = "";
+  f.alsoPayments.checked = false;
+  $("actions-more").open = true;
+  f.classList.add("flash");
+  setTimeout(() => f.classList.remove("flash"), 1200);
+});
+
+// Turns the simple tool-permission fields into the mandate's action policy.
+function actionPolicy(f) {
+  const allowTools = f.allowTools.value.trim();
+  if (!allowTools) return undefined;
+  const argRules = [];
+  if (f.folder.value.trim()) argRules.push({ tool: "files.*", args: ["path", "from", "to"], rule: "prefix", value: f.folder.value.trim() });
+  if (f.emailDomains.value.trim()) argRules.push({ tool: "email.*", args: ["to", "cc", "bcc"], rule: "domain", value: f.emailDomains.value.split(",").map((d) => d.trim()).filter(Boolean) });
+  return { allowTools, denyTools: f.denyTools.value, argRules };
+}
 
 $("mandate-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -256,6 +292,8 @@ $("mandate-form").addEventListener("submit", async (e) => {
         maxPaymentsPerDay: f.maxPaymentsPerDay.value,
         allowedMerchants: f.allowedMerchants.value,
         blockedKeywords: f.blockedKeywords.value,
+        actions: actionPolicy(f),
+        payments: actionPolicy(f) ? f.alsoPayments.checked : undefined,
       },
     });
     showIssued(r);
@@ -267,7 +305,7 @@ $("mandate-form").addEventListener("submit", async (e) => {
 
 function showIssued({ mandate, token, mcpConfig }) {
   $("sheet-form").hidden = true;
-  $("sheet-title").textContent = `${mandate.agentName} can now pay`;
+  $("sheet-title").textContent = mandate.actions ? `${mandate.agentName} can now use its tools` : `${mandate.agentName} can now pay`;
   const copy = (text, label) => el("button", { type: "button", class: "secondary", onclick: () => navigator.clipboard.writeText(text).then(() => toast(`${label} copied`)) }, `Copy ${label}`);
   const json = JSON.stringify(mcpConfig, null, 2);
   const box = $("issued");
@@ -281,10 +319,18 @@ function showIssued({ mandate, token, mcpConfig }) {
       el(
         "div",
         { class: "btns" },
-        el("a", { class: "button primary", href: `/errand#token=${encodeURIComponent(token)}`, target: "_blank", onclick: () => $("agent-dialog").close() }, "Use it in Errand ↗"),
+        mandate.payments
+          ? el("a", { class: "button primary", href: `/errand#token=${encodeURIComponent(token)}`, target: "_blank", onclick: () => $("agent-dialog").close() }, "Use it in Errand ↗")
+          : null,
         copy(token, "key"),
       ),
-      el("details", { class: "tech" }, el("summary", {}, "For developers: connect Claude Desktop or any MCP client"), el("pre", {}, json), copy(json, "MCP config")),
+      el(
+        "details",
+        { class: "tech", open: mandate.actions ? true : undefined },
+        el("summary", {}, mandate.actions ? "Connect Claude Desktop or any MCP client through the AgentPass gateway" : "For developers: connect Claude Desktop or any MCP client"),
+        el("pre", {}, json),
+        copy(json, "MCP config"),
+      ),
     ),
   );
 }
@@ -407,6 +453,110 @@ async function act(p, action) {
   }
 }
 
+// --- Tool calls (action gateway) ----------------------------------------------------------
+
+const ACTION_LABEL = { allowed: "Allowed", held: "Needs you", approved: "Approved", rejected: "Blocked", declined: "Declined", executed: "Done", failed: "Tool error", processing: "Checking…" };
+const ACTION_CLASS = { allowed: "captured", approved: "captured", executed: "captured", held: "held", rejected: "rejected", declined: "declined", failed: "failed", processing: "processing" };
+const RISK_LABEL = { read: "read-only", write: "makes a change", destructive: "can't be undone" };
+const argsText = (a) => {
+  const s = Object.entries(a.args || {}).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ");
+  return s.length > 140 ? `${s.slice(0, 140)}…` : s;
+};
+
+function actionGates(a) {
+  const rulesOk = a.checks.length > 0 && a.checks.every((c) => c.pass);
+  const failedRule = a.checks.find((c) => !c.pass);
+  const v = a.verdict;
+  const ai = a.risk === "read" && rulesOk
+    ? ["skip", "AI: not needed (read-only)"]
+    : !v
+      ? ["skip", rulesOk ? "AI check…" : "AI check skipped"]
+      : v.decision === "approve"
+        ? ["ok", "AI: fits purpose"]
+        : v.decision === "reject"
+          ? ["bad", "AI: rejected"]
+          : ["warn", "AI: needs review"];
+  const run = {
+    executed: ["ok", a.approvedBy === "owner" ? "Ran after your OK" : "Ran"],
+    allowed: ["ok", "Allowed to run"],
+    approved: ["ok", "Approved, waiting to run"],
+    held: ["warn", "Waiting for you"],
+    declined: ["skip", "Not run"],
+    rejected: ["skip", "Not run"],
+    failed: ["bad", "Tool reported an error"],
+  }[a.status] || ["skip", "…"];
+  const chip = ([cls, text]) => el("span", { class: `gate ${cls}` }, text);
+  return el(
+    "div",
+    { class: "gates" },
+    chip(rulesOk ? ["ok", "Rules passed"] : ["bad", failedRule ? `Rule: ${failedRule.name.replace(/_/g, " ")}` : "Rules"]),
+    el("span", { class: "arrow" }, "→"),
+    chip(ai),
+    el("span", { class: "arrow" }, "→"),
+    chip(run),
+  );
+}
+
+function actionExplanation(a) {
+  return [
+    a.verdict
+      ? el(
+          "div",
+          { class: "verdict" },
+          el("div", {}, "AI check: ", el("b", {}, a.verdict.decision.replace("_", " ")), " ", el("span", { class: `risk ${riskClass(a.verdict.risk_score)}` }, `risk ${a.verdict.risk_score}/100`)),
+          el("ul", { class: "reasons" }, a.verdict.reasons.map((r) => el("li", {}, r))),
+        )
+      : null,
+    el("div", { class: "verdict" }, el("b", {}, "Arguments: "), el("code", {}, JSON.stringify(a.args))),
+    a.result ? el("div", { class: "verdict" }, el("b", {}, "Result: "), a.result) : null,
+    el("ul", { class: "checks" }, a.checks.map((c) => el("li", { class: c.pass ? "" : "fail" }, c.detail))),
+    el("details", { class: "tech" }, el("summary", {}, "Technical details"), el("div", { class: "ids" }, `action ${a.id} · args sha256 ${a.argsHash.slice(0, 16)}…`)),
+  ];
+}
+
+function actionCard(a) {
+  return el(
+    "div",
+    { class: `pay held${isNew(a)}` },
+    el("div", { class: "row" }, el("span", { class: "items" }, a.name), el("span", { class: "badge held" }, RISK_LABEL[a.risk])),
+    el("div", { class: "who" }, `${a.agentName} · ${argsText(a)} · ${ago(a.createdAt)}`),
+    actionGates(a),
+    el("ul", { class: "reasons" }, a.reasons.map((r) => el("li", {}, r))),
+    el("div", { class: "btns" }, el("button", { class: "primary", onclick: () => actOnAction(a, "approve") }, "Approve this call"), el("button", { class: "secondary", onclick: () => actOnAction(a, "decline") }, "Decline")),
+    el("details", { class: "why" }, el("summary", {}, "Why is this waiting?"), ...actionExplanation(a)),
+  );
+}
+
+function actionRow(a) {
+  const cls = ACTION_CLASS[a.status] || "processing";
+  const d = el(
+    "details",
+    { class: `tx ${cls}${isNew(a)}`, ontoggle: (e) => (e.currentTarget.open ? expanded.add(a.id) : expanded.delete(a.id)) },
+    el(
+      "summary",
+      {},
+      el("span", { class: `tx-icon ${cls}`, "aria-hidden": "true" }, { executed: "✓", allowed: "✓", approved: "✓", held: "⏸", rejected: "✕", declined: "↺", failed: "!" }[a.status] || "•"),
+      el("span", { class: "tx-main" }, el("span", { class: "tx-title" }, a.name), el("span", { class: "tx-sub" }, `${a.agentName} · ${argsText(a)} · ${ago(a.createdAt)}`)),
+      el("span", { class: "tx-right" }, el("span", { class: `badge ${cls}` }, ACTION_LABEL[a.status] || a.status)),
+    ),
+    el("div", { class: "tx-body" }, actionGates(a), a.reasons.length ? el("ul", { class: "reasons" }, a.reasons.map((r) => el("li", {}, r))) : null, ...actionExplanation(a)),
+  );
+  if (expanded.has(a.id)) d.open = true;
+  return d;
+}
+
+async function actOnAction(a, action) {
+  try {
+    data = await api(`/api/actions/${a.id}/${action}`, { method: "POST" });
+    lastPaymentsKey = null;
+    render();
+    toast(action === "approve" ? `Approved. ${a.agentName} can run exactly this call now.` : "Declined. The call won't run.");
+  } catch (err) {
+    toast(err.message, true);
+    refresh();
+  }
+}
+
 const FILTERS = [
   ["all", "All", () => true],
   ["captured", "Paid", (p) => p.status === "captured"],
@@ -431,16 +581,23 @@ let lastPaymentsKey = null;
 const seen = new Set(); // payment ids already shown, so only new ones animate in
 function renderPayments() {
   // Don't rebuild while nothing changed, so expanded rows stay put.
-  const key = JSON.stringify([currentView(), filter, data.payments.map((p) => [p.id, p.status])]);
+  const actions = data.actions || [];
+  const key = JSON.stringify([currentView(), filter, data.payments.map((p) => [p.id, p.status]), actions.map((a) => [a.id, a.status])]);
   if (key === lastPaymentsKey) return;
   lastPaymentsKey = key;
 
   const held = data.payments.filter((p) => p.status === "held");
-  $("approvals-card").hidden = held.length === 0;
-  $("approvals").replaceChildren(...held.map(approvalCard));
+  const heldActions = actions.filter((a) => a.status === "held");
+  $("approvals-card").hidden = held.length + heldActions.length === 0;
+  $("approvals").replaceChildren(...heldActions.map(actionCard), ...held.map(approvalCard));
 
-  const recent = data.payments.filter((p) => p.status !== "held").slice(0, 5);
-  $("recent").replaceChildren(...(recent.length ? recent.map(paymentRow) : [emptyList("When an agent asks to pay, it shows up here.")]));
+  // Payments and tool calls together, newest first.
+  const recent = [...data.payments.filter((p) => p.status !== "held").map((p) => [p.createdAt, paymentRow, p]), ...actions.filter((a) => a.status !== "held").map((a) => [a.createdAt, actionRow, a])]
+    .sort((x, y) => y[0].localeCompare(x[0]))
+    .slice(0, 6)
+    .map(([, row, item]) => row(item));
+  $("recent").replaceChildren(...(recent.length ? recent : [emptyList("When an agent asks to pay or use a tool, it shows up here.")]));
+  $("actions").replaceChildren(...(actions.length ? actions.map(actionRow) : [emptyList("No tool calls yet. Give an agent tool permissions and connect it through the gateway.")]));
 
   renderFilters();
   const pred = FILTERS.find(([k]) => k === filter)[2];
@@ -448,7 +605,7 @@ function renderPayments() {
   $("payments").replaceChildren(...(list.length ? list.map(paymentRow) : [emptyList(filter === "all" ? "No payments yet." : "Nothing here.")]));
 
   // Mark everything rendered as seen after this paint, so the next refresh doesn't re-animate it.
-  requestAnimationFrame(() => data.payments.forEach((p) => seen.add(p.id)));
+  requestAnimationFrame(() => [...data.payments, ...actions].forEach((p) => seen.add(p.id)));
 }
 
 // --- Wiring -----------------------------------------------------------------------------

@@ -11,6 +11,7 @@ function fresh() {
     wallet: null, // { vaultId, customerId, email, linkedAt }
     mandates: [], // see mandates.js
     payments: [], // see payments.js, newest first
+    actions: [], // tool calls from the action gateway, see actions.js, newest first
     demo: { products: {}, conversation: [] }, // state for the Errand demo agent
   };
 }

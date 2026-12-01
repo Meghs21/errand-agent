@@ -1,0 +1,8 @@
+{
+  "holdWaitSeconds": 50,
+  "servers": {
+    "files": { "command": "node", "args": ["demo/files-server.js"] },
+    "email": { "command": "node", "args": ["demo/email-server.js"] }
+  },
+  "overrides": {}
+}

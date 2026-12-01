@@ -19,5 +19,10 @@ export function agentPassClient({ baseUrl, token }) {
     /** Ask to pay for a cart. The idempotency key makes retries safe. */
     pay: (cart, idempotencyKey) => call("POST", "/v1/payments", cart, idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
     getPayment: (id) => call("GET", `/v1/payments/${encodeURIComponent(id)}`),
+    /** Ask whether a tool call may run (used by the action gateway). */
+    requestAction: (toolCall) => call("POST", "/v1/actions", toolCall),
+    getAction: (id) => call("GET", `/v1/actions/${encodeURIComponent(id)}`),
+    /** Tell AgentPass how an allowed call went, for the audit log. */
+    reportResult: (id, result) => call("POST", `/v1/actions/${encodeURIComponent(id)}/result`, result),
   };
 }

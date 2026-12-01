@@ -12,7 +12,9 @@
     "eval:build": "node eval/build.js",
     "eval": "node eval/run.js",
     "eval:baselines": "node eval/run.js --stub approve_all && node eval/run.js --stub keyword",
-    "eval:report": "node eval/report.js"
+    "eval:report": "node eval/report.js",
+    "gateway": "node gateway/gateway.js",
+    "gateway:demo": "node gateway/demo/scenario.js"
   },
   "engines": {
     "node": ">=18.18"

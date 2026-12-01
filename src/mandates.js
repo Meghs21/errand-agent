@@ -3,6 +3,7 @@
 // SHA-256 hash, so a leaked state file can't be used to pay.
 import crypto from "node:crypto";
 import { sanitizeMandateInput, committed, round2 } from "./policy.js";
+import { sanitizeActionPolicy } from "./action-policy.js";
 import { getState, save, newId } from "./store.js";
 
 const hash = (token) => crypto.createHash("sha256").update(token).digest("hex");
@@ -10,10 +11,16 @@ const hash = (token) => crypto.createHash("sha256").update(token).digest("hex");
 /** Create a mandate. Returns { mandate, token }; the token is shown once. */
 export function createMandate(input) {
   const fields = sanitizeMandateInput(input);
+  // Tool-call permissions for the action gateway. A mandate made only for actions
+  // can't spend money unless the owner also asks for payments explicitly.
+  const actions = sanitizeActionPolicy(input?.actions);
+  const payments = actions ? input?.payments === true : input?.payments !== false;
   const token = `apm_${crypto.randomBytes(24).toString("base64url")}`;
   const mandate = {
     id: newId("mnd"),
     ...fields,
+    payments,
+    actions,
     status: "active",
     tokenHash: hash(token),
     tokenHint: `${token.slice(0, 8)}…${token.slice(-4)}`,

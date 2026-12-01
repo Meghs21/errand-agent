@@ -50,7 +50,7 @@
           <div class="stats" id="stats"></div>
           <section class="panel attention" id="approvals-card" hidden>
             <div class="panel-head"><h3>Needs your approval</h3></div>
-            <p class="hint">The money is on hold in PayPal. Nothing is taken until you approve, and declining releases it.</p>
+            <p class="hint">Payments are on hold in PayPal and tool calls haven't run. Nothing happens until you approve, and declining cancels it.</p>
             <div id="approvals" class="stack"></div>
           </section>
           <section class="panel">
@@ -62,6 +62,10 @@
         <section class="view" id="view-activity" hidden>
           <div class="view-head"><h2>Activity</h2><div class="filters" id="filters" role="group" aria-label="Filter"></div></div>
           <section class="panel"><div id="payments" class="list"></div></section>
+          <section class="panel">
+            <div class="panel-head"><h3>Tool calls</h3><span class="hint">Through the action gateway</span></div>
+            <div id="actions" class="list"></div>
+          </section>
         </section>
 
         <section class="view" id="view-agents" hidden>
@@ -88,6 +92,7 @@
           <div class="row-btns">
             <button type="button" class="secondary" id="draft-btn">✨ Draft with AI</button>
             <button type="button" class="link" id="preset">Fill in the Errand demo</button>
+            <button type="button" class="link" id="preset-actions">Fill in the FileTidy demo (tool calls)</button>
           </div>
         </div>
         <form id="mandate-form" class="rules">
@@ -103,6 +108,17 @@
               <label>Max payments a day<input name="maxPaymentsPerDay" type="number" min="1" max="100" value="5" /></label>
               <label>Only these shops<input name="allowedMerchants" placeholder="any" /></label>
               <label class="wide">Never buy<input name="blockedKeywords" value="alcohol, tobacco, vape, gift card, firearm, crypto" /></label>
+            </div>
+          </details>
+          <details class="more wide" id="actions-more">
+            <summary>Tool permissions (action gateway)</summary>
+            <p class="hint">Leave empty for a payments mandate. With tool permissions, the agent uses the AgentPass gateway for its MCP tools, and it can't pay unless you also tick payments.</p>
+            <div class="rules">
+              <label class="wide">Allowed tools<input name="allowTools" placeholder="files.*, email.send_email" /></label>
+              <label class="wide">Never these tools<input name="denyTools" placeholder="files.delete_*" /></label>
+              <label class="wide">Only inside this folder<input name="folder" placeholder="Downloads" /></label>
+              <label class="wide">Only email these domains<input name="emailDomains" placeholder="acme.com" /></label>
+              <label><span><input name="alsoPayments" type="checkbox" /> Also allow payments</span></label>
             </div>
           </details>
           <button type="submit" class="primary wide">Issue mandate</button>
